@@ -71,6 +71,24 @@ public class MainActivity extends Activity {
 
         buildUi();
         applyTheme();
+        handleExtras();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleExtras();
+    }
+
+    /** O PiP pede a permissão VPN quando um botão é tocado sem ela. */
+    private void handleExtras() {
+        Intent i = getIntent();
+        if (i == null || !i.getBooleanExtra("need_vpn", false)) return;
+        i.removeExtra("need_vpn");
+        Intent prepare = VpnService.prepare(this);
+        if (prepare != null) startActivityForResult(prepare, REQUEST_VPN);
+        else startService(new Intent(this, TimeStopVpnService.class));
     }
 
     private void buildUi() {
@@ -261,6 +279,11 @@ public class MainActivity extends Activity {
     private void startPip() {
         if (OverlayService.active) return;
         if (!Settings.canDrawOverlays(this)) return;
+        Intent prepare = VpnService.prepare(this);
+        if (prepare != null) {
+            startActivityForResult(prepare, REQUEST_VPN_PIP);
+            return;
+        }
         startService(new Intent(this, OverlayService.class));
     }
 

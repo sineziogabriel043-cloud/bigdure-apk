@@ -9,6 +9,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.drawable.GradientDrawable;
+import android.net.VpnService;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -27,7 +29,7 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
-/** Painel flutuante (PiP) que fica por cima do Roblox e de todos os apps. */
+/** Painel flutuante (PiP) sobre o Roblox: relógios, botões e modo minimizado. */
 public class OverlayService extends Service {
 
     public static volatile boolean active = false;
@@ -36,16 +38,16 @@ public class OverlayService extends Service {
     private static final int NOTIF_ID = 771;
 
     private WindowManager windowManager;
-    private View overlay;
     private WindowManager.LayoutParams params;
+    private View currentView;
+    private View fullView;
+    private View bubbleView;
+    private boolean minimized = false;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView robloxClock;
     private TextView minecraftClock;
     private TextView statusText;
-    private Button stopBtn;
-    private Button resumeBtn;
-
     private Theme theme;
     private long frozenRoblox = 0;
     private long endTime = 0;
@@ -57,23 +59,27 @@ public class OverlayService extends Service {
             long now = System.currentTimeMillis();
             if (TimeStopVpnService.running) {
                 if (frozenRoblox == 0) frozenRoblox = now;
-                robloxClock.setText(new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date(frozenRoblox)));
-                statusText.setText("✓ Detectado: Roblox\n✓ Pronto • tempo parado");
+                if (robloxClock != null) {
+                    robloxClock.setText(new SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                            .format(new Date(frozenRoblox)));
+                }
+                if (statusText != null) statusText.setText("✓ Detectado: Roblox\n✓ Tempo parado");
             } else {
                 frozenRoblox = 0;
-                robloxClock.setText(f.format(new Date(now)));
-                statusText.setText("✓ Detectado: Roblox\n✓ Pronto • 3 até o extra");
+                if (robloxClock != null) robloxClock.setText(f.format(new Date(now)));
+                if (statusText != null) statusText.setText("✓ Detectado: Roblox\n✓ Pronto • tempo fluindo");
             }
-            minecraftClock.setText(f.format(new Date(now)));
+            if (minecraftClock != null) minecraftClock.setText(f.format(new Date(now)));
             handler.postDelayed(this, 1000);
         }
     };
 
+    /** Volta automática: checa sempre, mesmo se o app estiver em segundo plano. */
     private final Runnable autoReturn = new Runnable() {
         @Override
         public void run() {
-            if (!TimeStopVpnService.running) return;
-            if (endTime > 0 && SystemClock.elapsedRealtime() >= endTime) {
+            if (endTime <= 0) return;
+            if (SystemClock.elapsedRealtime() >= endTime) {
                 voltar();
                 return;
             }
@@ -93,7 +99,21 @@ public class OverlayService extends Service {
         theme = Theme.ALL[Theme.indexOf(Theme.ALL[sp.getInt("theme", 1) % Theme.ALL.length].key)];
 
         startForeground(NOTIF_ID, buildNotification());
-        buildOverlay();
+        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        params = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                        ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                        : WindowManager.LayoutParams.TYPE_PHONE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.x = 24;
+        params.y = 140;
+
+        buildFullView();
+        setView(fullView);
         handler.post(clockTick);
     }
 
@@ -114,22 +134,15 @@ public class OverlayService extends Service {
                 .build();
     }
 
-    private void buildOverlay() {
-        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+    private void setView(View v) {
+        if (currentView != null) {
+            try { windowManager.removeView(currentView); } catch (Exception ignored) {}
+        }
+        currentView = v;
+        try { windowManager.addView(v, params); } catch (Exception ignored) {}
+    }
 
-        int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                : WindowManager.LayoutParams.TYPE_PHONE;
-        params = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                type,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT);
-        params.gravity = Gravity.TOP | Gravity.START;
-        params.x = 24;
-        params.y = 140;
-
+    private void buildFullView() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(theme.bg);
@@ -140,16 +153,15 @@ public class OverlayService extends Service {
         title.setTextColor(theme.primary);
         title.setTextSize(17f);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
-        title.setOnTouchListener(new DragListener());
+        title.setOnTouchListener(new DragListener(false));
         root.addView(title);
 
         LinearLayout clocks = new LinearLayout(this);
         clocks.setOrientation(LinearLayout.VERTICAL);
         clocks.setBackgroundColor(theme.card);
         clocks.setPadding(18, 12, 18, 12);
-
-        robloxClock = clockRow(clocks, "ROBLOX", f(true));
-        minecraftClock = clockRow(clocks, "MINECRAFT", f(true));
+        robloxClock = clockRow(clocks, "ROBLOX", nowString());
+        minecraftClock = clockRow(clocks, "MINECRAFT", nowString());
         root.addView(clocks);
 
         statusText = new TextView(this);
@@ -158,9 +170,9 @@ public class OverlayService extends Service {
         statusText.setPadding(4, 16, 4, 6);
         root.addView(statusText);
 
-        stopBtn = bigButton(theme.stopText, theme.primary, theme.hdr);
-        root.addView(stopBtn);
-        stopBtn.setOnClickListener(v -> parar(0));
+        Button stop = bigButton(theme.stopText, theme.primary, theme.hdr);
+        root.addView(stop);
+        stop.setOnClickListener(v -> parar(0));
 
         Button five = bigButton("⏱ ZA WARUDO 5 SEGUNDOS", theme.accent, Color.WHITE);
         root.addView(five);
@@ -170,16 +182,15 @@ public class OverlayService extends Service {
         root.addView(big);
         big.setOnClickListener(v -> parar(14));
 
-        resumeBtn = bigButton(theme.resumeText, theme.primary, theme.hdr);
-        root.addView(resumeBtn);
-        resumeBtn.setOnClickListener(v -> voltar());
+        Button resume = bigButton(theme.resumeText, theme.primary, theme.hdr);
+        root.addView(resume);
+        resume.setOnClickListener(v -> voltar());
 
-        overlay = root;
-        windowManager.addView(overlay, params);
+        fullView = root;
     }
 
-    private String f(boolean seconds) {
-        return new SimpleDateFormat(seconds ? "HH:mm:ss" : "HH:mm", Locale.getDefault()).format(new Date());
+    private String nowString() {
+        return new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date());
     }
 
     private TextView clockRow(LinearLayout parent, String label, String value) {
@@ -214,33 +225,93 @@ public class OverlayService extends Service {
         return b;
     }
 
+    /** Botões do PiP: garantem permissão VPN antes de iniciar. */
     private void parar(int seconds) {
-        startService(new Intent(this, TimeStopVpnService.class));
+        if (VpnService.prepare(this) != null) {
+            Intent i = new Intent(this, MainActivity.class);
+            i.putExtra("need_vpn", true);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(i);
+            if (statusText != null) statusText.setText("Permita a VPN e toque de novo");
+            return;
+        }
+        try {
+            startService(new Intent(this, TimeStopVpnService.class));
+        } catch (Exception e) {
+            if (statusText != null) statusText.setText("Erro ao iniciar: " + e.getMessage());
+            return;
+        }
         if (TimeStopVpnService.running) {
             frozenRoblox = 0;
-            if (seconds > 0) {
-                endTime = SystemClock.elapsedRealtime() + seconds * 1000L;
-                handler.removeCallbacks(autoReturn);
-                handler.post(autoReturn);
-            } else {
-                endTime = 0;
+            endTime = seconds > 0 ? SystemClock.elapsedRealtime() + seconds * 1000L : 0;
+            handler.removeCallbacks(autoReturn);
+            if (seconds > 0) handler.post(autoReturn);
+            if (statusText != null) {
+                statusText.setText(seconds > 0
+                        ? "✓ Tempo parado • volta em " + seconds + "s"
+                        : "✓ Tempo parado");
             }
+        } else {
+            String err = TimeStopVpnService.lastError;
+            if (statusText != null) statusText.setText(err != null ? err : "Falha ao parar");
         }
     }
 
     private void voltar() {
         endTime = 0;
         handler.removeCallbacks(autoReturn);
-        Intent stop = new Intent(this, TimeStopVpnService.class);
-        stop.setAction(TimeStopVpnService.ACTION_STOP);
-        startService(stop);
+        try {
+            Intent stop = new Intent(this, TimeStopVpnService.class);
+            stop.setAction(TimeStopVpnService.ACTION_STOP);
+            startService(stop);
+        } catch (Exception ignored) {
+        }
         TimeStopVpnService.release();
+        if (statusText != null) statusText.setText("✓ Tempo normal — tempo fluindo");
+    }
+
+    /** X: minimiza para um badge circular pequeno; toque nele restaura o painel. */
+    private void minimize() {
+        if (minimized) return;
+        minimized = true;
+        String label = theme.title.length() <= 4 ? theme.title : theme.title.substring(0, 3);
+
+        TextView badge = new TextView(this);
+        badge.setText(label);
+        badge.setTextColor(theme.primary);
+        badge.setTextSize(20f);
+        badge.setTypeface(null, android.graphics.Typeface.BOLD);
+        badge.setGravity(Gravity.CENTER);
+        int size = dp(88);
+        badge.setWidth(size);
+        badge.setHeight(size);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(theme.bg);
+        g.setStroke(Math.max(3, dp(4)), theme.primary);
+        badge.setBackground(g);
+        badge.setOnTouchListener(new DragListener(true));
+        bubbleView = badge;
+        setView(bubbleView);
+    }
+
+    private void restore() {
+        if (!minimized) return;
+        minimized = false;
+        setView(fullView);
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
     private final class DragListener implements View.OnTouchListener {
+        private final boolean bubble;
         private int startX, startY;
         private float touchX, touchY;
         private boolean dragging;
+
+        DragListener(boolean bubble) { this.bubble = bubble; }
 
         @Override
         public boolean onTouch(View v, MotionEvent e) {
@@ -256,12 +327,15 @@ public class OverlayService extends Service {
                     if (Math.abs(dx) > 5 || Math.abs(dy) > 5) dragging = true;
                     params.x = startX + dx;
                     params.y = startY + dy;
-                    try { windowManager.updateViewLayout(overlay, params); } catch (Exception ignored) {}
+                    try { windowManager.updateViewLayout(currentView, params); } catch (Exception ignored) {}
                     return true;
                 case MotionEvent.ACTION_UP:
-                    if (!dragging && e.getRawX() > params.x + overlay.getWidth() - 90
-                            && e.getRawY() < params.y + 60) {
-                        stopSelf();
+                    if (!dragging) {
+                        if (bubble) restore();
+                        else if (e.getRawX() > params.x + currentView.getWidth() - 90
+                                && e.getRawY() < params.y + 60) {
+                            minimize();
+                        }
                     }
                     return true;
                 default:
@@ -273,10 +347,11 @@ public class OverlayService extends Service {
     @Override
     public void onDestroy() {
         active = false;
+        endTime = 0;
         handler.removeCallbacks(clockTick);
         handler.removeCallbacks(autoReturn);
-        if (overlay != null && windowManager != null) {
-            try { windowManager.removeView(overlay); } catch (Exception ignored) {}
+        if (currentView != null && windowManager != null) {
+            try { windowManager.removeView(currentView); } catch (Exception ignored) {}
         }
         super.onDestroy();
     }
