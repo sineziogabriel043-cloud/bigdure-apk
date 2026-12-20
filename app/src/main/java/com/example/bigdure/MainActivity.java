@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
+import android.net.Uri;
 import android.net.VpnService;
 import android.os.Bundle;
 import android.os.Handler;
@@ -12,6 +13,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -21,6 +23,7 @@ import android.widget.TextView;
 public class MainActivity extends Activity {
 
     private static final int REQUEST_VPN = 7;
+    private static final int REQUEST_VPN_PIP = 8;
     private static final String PREFS = "bigdure_prefs";
     private static final String KEY_THEME = "theme";
     private static final String KEY_DELAY = "delay";
@@ -56,6 +59,8 @@ public class MainActivity extends Activity {
     private Button themeButton;
     private Button emergencyButton;
     private Button delayButton;
+    private Button overlayButton;
+    private boolean pipWanted = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -138,6 +143,14 @@ public class MainActivity extends Activity {
         root.addView(delayButton, dp);
         delayButton.setOnClickListener(v -> trocarAtraso());
 
+        overlayButton = new Button(this);
+        overlayButton.setText("🪟 BIGDURE FLUTUANTE (PiP)");
+        overlayButton.setTextSize(15f);
+        LinearLayout.LayoutParams op = lp();
+        op.topMargin = 18;
+        root.addView(overlayButton, op);
+        overlayButton.setOnClickListener(v -> ativarPiP());
+
         emergencyButton = new Button(this);
         emergencyButton.setText("🛟 LIBERAR INTERNET (EMERGÊNCIA)");
         emergencyButton.setTextSize(13f);
@@ -188,6 +201,8 @@ public class MainActivity extends Activity {
         bigButton.setTextColor(theme.primary);
         themeButton.setBackgroundColor(theme.hdr);
         themeButton.setTextColor(theme.primary);
+        overlayButton.setBackgroundColor(theme.hdr);
+        overlayButton.setTextColor(theme.primary);
         emergencyButton.setBackgroundColor(0xFF3A1010);
         emergencyButton.setTextColor(0xFFFF9B9B);
 
@@ -214,6 +229,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_VPN_PIP) {
+            if (resultCode == RESULT_OK) startPip();
+            return;
+        }
         if (requestCode != REQUEST_VPN) return;
         if (resultCode == RESULT_OK) {
             iniciarServico();
@@ -221,6 +240,28 @@ public class MainActivity extends Activity {
             TimeStopVpnService.lastError = "Permissão VPN negada";
             atualizarStatus();
         }
+    }
+
+    /** Abre o painel flutuante por cima do Roblox e de todos os apps. */
+    private void ativarPiP() {
+        pipWanted = true;
+        if (!Settings.canDrawOverlays(this)) {
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+            return;
+        }
+        Intent prepare = VpnService.prepare(this);
+        if (prepare != null) {
+            startActivityForResult(prepare, REQUEST_VPN_PIP);
+            return;
+        }
+        startPip();
+    }
+
+    private void startPip() {
+        if (OverlayService.active) return;
+        if (!Settings.canDrawOverlays(this)) return;
+        startService(new Intent(this, OverlayService.class));
     }
 
     private void iniciarServico() {
@@ -276,6 +317,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (pipWanted && Settings.canDrawOverlays(this) && !OverlayService.active) startPip();
         if (TimeStopVpnService.running && endTime > 0) handler.post(tick);
         else atualizarStatus();
     }
